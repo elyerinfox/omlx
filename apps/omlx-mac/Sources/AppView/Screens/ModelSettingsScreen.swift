@@ -1831,6 +1831,14 @@ private struct MemorySavingSection: View {
                         .help(vm.moeExpertOffloadConflictReason ?? moeSpeculativeHint)
                 }
                 if vm.moeExpertOffloadEnabled {
+                    Row(label: String(localized: "settings.memory.moe_offload.dynamic.label",
+                                      defaultValue: "Dynamic Residency",
+                                      comment: "Row label for the MoE dynamic expert residency toggle"),
+                        sublabel: String(localized: "settings.memory.moe_offload.dynamic.sub",
+                                         defaultValue: "Load as many experts as memory allows, release expert slots when concurrent requests need memory, and grow back as they finish. Overrides Resident Experts.",
+                                         comment: "Sublabel for the MoE dynamic expert residency toggle")) {
+                        RowSwitch(isOn: vm.bindProfile($vm.moeExpertOffloadDynamicResidency))
+                    }
                     Row(label: String(localized: "settings.memory.moe_offload.resident.label",
                                       defaultValue: "Resident Experts",
                                       comment: "Row label for the share of MoE experts kept in memory"),
@@ -1841,6 +1849,7 @@ private struct MemorySavingSection: View {
                                      comment: "Sublabel for the MoE resident expert share")) {
                         TextInput(text: vm.bindProfile($vm.moeExpertOffloadResidentPercent),
                                   placeholder: "25", mono: true, suffix: "%", width: .controlCompact)
+                            .disabled(vm.moeExpertOffloadDynamicResidency)
                     }
                 }
             }

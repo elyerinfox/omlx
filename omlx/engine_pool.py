@@ -1033,6 +1033,59 @@ class EnginePool:
         )
         return requested or forced, forced, estimate if estimate.supported else None
 
+    def _effective_moe_offload_model_settings(
+        self, entry: EngineEntry, settings: object | None
+    ) -> object | None:
+        """Dynamic residency: replace the saved fraction with the largest fit.
+
+        ``moe_expert_offload_dynamic_residency`` overrides the resident-fraction
+        field. The load starts at the largest residency that leaves prompt room
+        (:meth:`moe_offload_fit`), or every expert when the model fits whole,
+        so the scheduler has slots to release as concurrent requests arrive.
+        Without a usable fit the saved fraction stays. Persisted settings are
+        never mutated."""
+        if (
+            settings is None
+            or not getattr(settings, "moe_expert_offload_enabled", False)
+            or not getattr(settings, "moe_expert_offload_dynamic_residency", False)
+        ):
+            return settings
+        try:
+            fit = self.moe_offload_fit(entry, settings, self._current_ceiling())
+        except Exception as e:
+            logger.warning(
+                "Dynamic MoE residency for %s: fit failed (%s); using the saved "
+                "fraction %.2f",
+                entry.model_id,
+                e,
+                settings.moe_expert_offload_resident_fraction,
+            )
+            return settings
+        status = fit.get("status")
+        if status == "resident":
+            fraction = 1.0
+        elif status == "fit" and fit.get("max_percent"):
+            fraction = fit["max_percent"] / 100
+        else:
+            logger.warning(
+                "Dynamic MoE residency for %s: no residency fits (%s); using the "
+                "saved fraction %.2f",
+                entry.model_id,
+                status,
+                settings.moe_expert_offload_resident_fraction,
+            )
+            return settings
+        logger.info(
+            "Dynamic MoE residency for %s: loading at %.0f%% expert residency "
+            "(saved field %.0f%% overridden)",
+            entry.model_id,
+            fraction * 100,
+            settings.moe_expert_offload_resident_fraction * 100,
+        )
+        effective = copy.copy(settings)
+        effective.moe_expert_offload_resident_fraction = fraction
+        return effective
+
     def _effective_qwen4_model_settings(
         self,
         entry: EngineEntry,
@@ -1510,6 +1563,10 @@ class EnginePool:
             add(
                 "moe_expert_offload_resident_fraction",
                 data.get("moe_expert_offload_resident_fraction", 0.25),
+            )
+            add(
+                "moe_expert_offload_dynamic_residency",
+                bool(data.get("moe_expert_offload_dynamic_residency", False)),
             )
 
         dflash_enabled = bool(data.get("dflash_enabled", False)) and not is_diffusion
@@ -4402,6 +4459,9 @@ class EnginePool:
             # load. Log it again next to the load.
             for kind in ("qwen4_ple_ssd_offload", "deepseek_v41_engram_ssd_offload"):
                 self._offload_warn_state.pop((model_id, kind), None)
+            model_settings = await asyncio.to_thread(
+                self._effective_moe_offload_model_settings, entry, model_settings
+            )
             model_settings = self._effective_qwen4_model_settings(entry, model_settings)
             model_settings = self._effective_deepseek_v41_model_settings(
                 entry, model_settings

@@ -44,7 +44,9 @@ if HAS_MLX:
         moe_offload_caches,
         moe_offload_stats,
         releasable_moe_offload_bytes,
+        grow_moe_offload_slots,
         release_moe_offload_slots,
+        restorable_moe_offload_bytes,
         restore_moe_offload_slots,
     )
 
@@ -827,6 +829,31 @@ class TestSlotRelease:
         assert release(10**12) == (2 * 16 * b, [8, 8])  # past every step: floor
         restore_moe_offload_slots(caches)
         assert release_moe_offload_slots(caches) == 2 * 16 * b  # unsized: floor
+
+    def test_dynamic_growth_regrows_within_budget(self, tmp_path):
+        """Partial growth hands every shrunk cache the same share of what it
+        gave up, never past full capacity, and reports the bytes added."""
+        model, _ = self._switch(tmp_path, seed=43, n_layers=2)
+        caches = moe_offload_caches(model)
+        for c in caches:
+            c.ensure(mx.arange(24))
+        b = caches[0].expert_bytes
+        assert restorable_moe_offload_bytes(caches) == 0
+        assert grow_moe_offload_slots(caches, 10**12) == 0
+        release_moe_offload_slots(caches)  # to the floor: 8 of 24
+        assert restorable_moe_offload_bytes(caches) == 2 * 16 * b
+        assert grow_moe_offload_slots(caches, 0) == 0
+        reclaims = []
+        assert grow_moe_offload_slots(caches, 2 * 4 * b, lambda: reclaims.append(1)) == (
+            2 * 4 * b
+        )
+        assert [c.capacity for c in caches] == [12, 12]
+        assert len(reclaims) == 2
+        assert grow_moe_offload_slots(caches, 10**12) == 2 * 12 * b
+        assert [c.capacity for c in caches] == [24, 24]
+        assert restorable_moe_offload_bytes(caches) == 0
+        for c in caches:
+            assert c.grow_slots(99) == 0
 
     def test_random_release_restore_matches_resident(self, tmp_path):
         """Releases and restores interleaved with decode and prefill calls keep

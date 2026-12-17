@@ -885,6 +885,12 @@ final class ModelSettingsScreenVMTests: XCTestCase {
         let settings = vm.currentSettingsDict()
         XCTAssertEqual(settings[ProfileSettingsKey.moeExpertOffloadEnabled]?.value as? Bool, true)
         XCTAssertEqual(settings[ProfileSettingsKey.moeExpertOffloadResidentFraction]?.value as? Double, 0.3)
+        XCTAssertEqual(settings[ProfileSettingsKey.moeExpertOffloadDynamicResidency]?.value as? Bool, false)
+        vm.moeExpertOffloadDynamicResidency = true
+        XCTAssertEqual(
+            vm.currentSettingsDict()[ProfileSettingsKey.moeExpertOffloadDynamicResidency]?.value as? Bool,
+            true
+        )
 
         // An out-of-range edit stops the profile write before any request.
         vm.moeExpertOffloadResidentPercent = "2"

@@ -154,6 +154,7 @@ enum ProfileSettingsKey {
     static let a8PrefillMinTokens = "a8_prefill_min_tokens"
     static let moeExpertOffloadEnabled = "moe_expert_offload_enabled"
     static let moeExpertOffloadResidentFraction = "moe_expert_offload_resident_fraction"
+    static let moeExpertOffloadDynamicResidency = "moe_expert_offload_dynamic_residency"
     static let qwen35AnePrefillEnabled = "qwen35_ane_prefill_enabled"
     static let qwen35AnePrefillSequenceLength = "qwen35_ane_prefill_sequence_length"
     static let qwen35AnePrefillTailPaddingMinTokens = "qwen35_ane_prefill_tail_padding_min_tokens"

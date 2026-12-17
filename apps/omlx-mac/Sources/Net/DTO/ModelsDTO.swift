@@ -170,6 +170,7 @@ struct ModelSettingsDTO: Codable, Equatable, Sendable {
     var guidedGrammar: String? = nil
     var moeExpertOffloadEnabled: Bool? = nil
     var moeExpertOffloadResidentFraction: Double? = nil
+    var moeExpertOffloadDynamicResidency: Bool? = nil
     var loopcdEnabled: Bool? = nil
     var loopcdSkipThinking: Bool? = nil
     // Experimental: TurboQuant KV cache

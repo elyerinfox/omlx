@@ -491,6 +491,15 @@ class ExpertCache:
         self._resize(capacity)
         return freed
 
+    def grow_slots(self, capacity: int) -> int:
+        """Grow toward ``capacity`` (at most full); return the bytes added."""
+        capacity = min(int(capacity), self.full_capacity)
+        if capacity <= self.capacity:
+            return 0
+        added = (capacity - self.capacity) * self.expert_bytes
+        self._resize(capacity)
+        return added
+
     def restore_slots(self) -> int:
         """Grow back to the full capacity, keeping the resident experts.
 
@@ -1504,6 +1513,38 @@ def restore_moe_offload_slots(caches, reclaim=None) -> None:
     for c in caches:
         if hasattr(c, "restore_slots") and c.restore_slots() and reclaim is not None:
             reclaim()
+
+
+def restorable_moe_offload_bytes(caches) -> int:
+    """Bytes the released caches would take back growing to full capacity."""
+    return sum(
+        max(0, c.full_capacity - c.capacity) * c.expert_bytes
+        for c in caches
+        if hasattr(c, "grow_slots")
+    )
+
+
+def grow_moe_offload_slots(caches, budget_bytes: int, reclaim=None) -> int:
+    """Grow released caches toward full capacity within ``budget_bytes``.
+
+    Every shrunk cache regains the same share of what it gave up, so layers
+    stay balanced while residency climbs back. Returns the bytes added."""
+    shrunk = [
+        c for c in caches
+        if hasattr(c, "grow_slots") and c.capacity < c.full_capacity
+    ]
+    owed = sum((c.full_capacity - c.capacity) * c.expert_bytes for c in shrunk)
+    if not shrunk or budget_bytes <= 0 or owed <= 0:
+        return 0
+    share = min(1.0, budget_bytes / owed)
+    grown = 0
+    for c in shrunk:
+        target = c.capacity + math.floor(share * (c.full_capacity - c.capacity))
+        added = c.grow_slots(target)
+        if added and reclaim is not None:
+            reclaim()
+        grown += added
+    return grown
 
 
 def moe_offload_stats(model=None, caches=None) -> dict:

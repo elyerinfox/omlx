@@ -1688,6 +1688,18 @@ def _iter_leaf_caches(caches: Any):
             yield c
 
 
+# Dynamic MoE residency (moe_expert_offload_dynamic_residency).
+# Slots regrow at most this often, and only into headroom below the soft
+# limit less a reserve, so running requests' KV keeps room to grow.
+_MOE_GROW_INTERVAL_S = 1.0
+_MOE_GROW_RESERVE = 0.10
+_MOE_GROW_RESERVE_MIN_BYTES = 1024**3
+# Smallest regrowth worth a slot resize (unless that finishes the restore).
+_MOE_GROW_MIN_STEP_BYTES = 256 * 1024**2
+# Sized release tried when memory pressure paused admission.
+_MOE_PAUSE_RELEASE_BYTES = 1024**3
+
+
 def _kv_decode_headroom(tokens: int, step: int) -> int:
     return (int(tokens) >> 6) // step * step
 
@@ -3142,7 +3154,14 @@ class Scheduler:
         self.moe_offload_release: Callable[..., int] | None = None
         self.moe_offload_restore: Callable[..., None] | None = None
         self.moe_offload_releasable: Callable[[], int] | None = None
+        # Dynamic residency (moe_expert_offload_dynamic_residency): the
+        # admission gate releases slots even while other requests run, and
+        # they regrow into measured headroom instead of at the next step.
+        self.moe_offload_grow: Callable[..., int] | None = None
+        self.moe_offload_restorable: Callable[[], int] | None = None
+        self.moe_offload_dynamic = False
         self._moe_offload_slots_released = False
+        self._moe_offload_grow_checked_at = 0.0
 
         # Step counter for periodic cleanup
         self._step_counter = 0
@@ -5517,7 +5536,9 @@ class Scheduler:
             self, "_MAX_OFFLOAD_SLOT_PAUSES", Scheduler._MAX_OFFLOAD_SLOT_PAUSES
         ):
             return False
-        if any(rid != request_id for rid in getattr(self, "running", {})):
+        if not getattr(self, "moe_offload_dynamic", False) and any(
+            rid != request_id for rid in getattr(self, "running", {})
+        ):
             return False
         return releasable() > 0
 
@@ -6819,18 +6840,102 @@ class Scheduler:
 
         ``need_bytes`` is the prefill's shortfall: the release covers it in
         coarse steps instead of shrinking every cache to its floor. Skipped
-        while another request runs; the next decode step restores them."""
-        if self.moe_offload_release is None or any(
+        while another request runs; the next decode step restores them.
+        With dynamic residency the release also runs alongside other
+        requests and the slots regrow only into measured headroom
+        (:meth:`_grow_moe_offload_residency`)."""
+        if self.moe_offload_release is None:
+            return 0
+        if not getattr(self, "moe_offload_dynamic", False) and any(
             rid != request_id for rid in self.running
         ):
             return 0
         self._moe_offload_slots_released = True
+        self._moe_offload_grow_checked_at = time.monotonic()
         released = self.moe_offload_release(
             need_bytes, lambda: Scheduler._clear_cache(self)
         )
         if released:
             self._reclaim_prefill_headroom()
         return released
+
+    def _release_moe_offload_for_admission(self, need_bytes: int) -> int:
+        """Dynamic residency: give up expert slots so a queued request can run.
+
+        Called by the admission gate before it defers the head of the waiting
+        queue. Returns the bytes released (0 outside dynamic residency)."""
+        if (
+            not getattr(self, "moe_offload_dynamic", False)
+            or self.moe_offload_release is None
+            or need_bytes <= 0
+        ):
+            return 0
+        releasable = getattr(self, "moe_offload_releasable", None)
+        if releasable is None or releasable() <= 0:
+            return 0
+        released = self.moe_offload_release(
+            need_bytes, lambda: Scheduler._clear_cache(self)
+        )
+        if released:
+            self._moe_offload_slots_released = True
+            self._moe_offload_grow_checked_at = time.monotonic()
+            Scheduler._clear_cache(self)
+            logger.info(
+                "Dynamic MoE residency: released %.2fGB of expert slots for "
+                "admission (%d running, %d waiting)",
+                released / 1024**3,
+                len(self.running),
+                len(self.waiting),
+            )
+        return released
+
+    def _grow_moe_offload_residency(self) -> None:
+        """Dynamic residency: regrow released slots into free headroom.
+
+        Runs at decode steps. Nothing grows while requests wait for admission
+        (they need the memory more), and growth stops ``_MOE_GROW_RESERVE``
+        short of the soft limit so running requests' KV can keep growing."""
+        if not self._moe_offload_slots_released:
+            return
+        grow = getattr(self, "moe_offload_grow", None)
+        restorable = getattr(self, "moe_offload_restorable", None)
+        if grow is None or restorable is None:
+            # No partial growth hook: fall back to the stock restore.
+            self._moe_offload_slots_released = False
+            self.moe_offload_restore(lambda: Scheduler._clear_cache(self))
+            return
+        if self.waiting:
+            return
+        now = time.monotonic()
+        if now - self._moe_offload_grow_checked_at < _MOE_GROW_INTERVAL_S:
+            return
+        self._moe_offload_grow_checked_at = now
+        owed = restorable()
+        if owed <= 0:
+            self._moe_offload_slots_released = False
+            return
+        limit = self._memory_limit_bytes
+        if limit <= 0:
+            # No soft limit to size against: regrow once the extra requests end.
+            if len(self.running) > 1:
+                return
+            budget = owed
+        else:
+            reserve = max(_MOE_GROW_RESERVE_MIN_BYTES, int(limit * _MOE_GROW_RESERVE))
+            budget = limit - reserve - self._current_usage_bytes()
+            if budget < min(owed, _MOE_GROW_MIN_STEP_BYTES):
+                return
+        grown = grow(min(budget, owed), lambda: Scheduler._clear_cache(self))
+        if grown:
+            logger.info(
+                "Dynamic MoE residency: regrew %.2fGB of expert slots "
+                "(%.2fGB still released, %d running)",
+                grown / 1024**3,
+                max(0, owed - grown) / 1024**3,
+                len(self.running),
+            )
+        if restorable() <= 0:
+            self._moe_offload_slots_released = False
 
     def _reclaim_prefill_headroom(self) -> int:
         """Reclaim Metal headroom mid-prefill and return the re-measured usage.
@@ -14143,6 +14248,16 @@ class Scheduler:
             # continue. First request always passes (no admitted work yet)
             # so admission can recover by completing the current generation.
             admitted = self._num_admitted_requests()
+            if (
+                self._admission_paused
+                and admitted
+                and Scheduler._release_moe_offload_for_admission(
+                    self, _MOE_PAUSE_RELEASE_BYTES
+                )
+            ):
+                # Slots went back; the enforcer lifts the pause once the
+                # footprint drops, so re-check next step.
+                break
             if self._admission_paused and admitted:
                 logger.debug(
                     "Admission paused by memory pressure, %d admitted",
@@ -14223,6 +14338,12 @@ class Scheduler:
             # First request always passes (no admitted work yet).
             if self._prefill_memory_guard and self._memory_limit_bytes > 0 and admitted:
                 current = self._current_usage_bytes()
+                if current > self._memory_limit_bytes and (
+                    Scheduler._release_moe_offload_for_admission(
+                        self, current - self._memory_limit_bytes
+                    )
+                ):
+                    current = self._current_usage_bytes()
                 if current > self._memory_limit_bytes:
                     logger.debug(
                         "Generation memory guard: deferring scheduling "
@@ -16813,7 +16934,9 @@ class Scheduler:
             if (
                 self.batch_generator is not None or self._vlm_mtp_active
             ) and self.running:
-                if self._moe_offload_slots_released:
+                if getattr(self, "moe_offload_dynamic", False):
+                    Scheduler._grow_moe_offload_residency(self)
+                elif self._moe_offload_slots_released:
                     self._moe_offload_slots_released = False
                     self.moe_offload_restore(lambda: Scheduler._clear_cache(self))
                 _t_decode_start = time.perf_counter()

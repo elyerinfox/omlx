@@ -531,6 +531,7 @@ class ModelSettingsRequest(BaseModel):
     # MoE expert offload (stream non-resident experts from the checkpoint)
     moe_expert_offload_enabled: bool | None = None
     moe_expert_offload_resident_fraction: float | None = None
+    moe_expert_offload_dynamic_residency: bool | None = None
     # SpecPrefill (experimental)
     specprefill_enabled: bool | None = None
     specprefill_draft_model: str | None = None
@@ -1246,6 +1247,7 @@ def _sanitize_diffusion_settings_dict(settings: dict) -> None:
     settings["turboquant_skip_last"] = True
     settings["moe_expert_offload_enabled"] = False
     settings["moe_expert_offload_resident_fraction"] = 0.25
+    settings["moe_expert_offload_dynamic_residency"] = False
     settings["specprefill_enabled"] = False
     settings["external_engine"] = None
     settings["dflash_enabled"] = False
@@ -1320,6 +1322,7 @@ def _sanitize_diffusion_model_settings(settings) -> None:
     settings.turboquant_skip_last = True
     settings.moe_expert_offload_enabled = False
     settings.moe_expert_offload_resident_fraction = 0.25
+    settings.moe_expert_offload_dynamic_residency = False
     settings.specprefill_enabled = False
     settings.specprefill_draft_model = None
     settings.specprefill_keep_pct = None
@@ -3581,6 +3584,10 @@ async def update_model_settings(
             0.25
             if request.moe_expert_offload_resident_fraction is None
             else request.moe_expert_offload_resident_fraction
+        )
+    if "moe_expert_offload_dynamic_residency" in sent:
+        current_settings.moe_expert_offload_dynamic_residency = (
+            request.moe_expert_offload_dynamic_residency or False
         )
     # SpecPrefill settings
     if "specprefill_enabled" in sent:

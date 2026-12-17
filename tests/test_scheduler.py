@@ -2516,6 +2516,115 @@ class TestSchedulerStatistics:
         assert scheduler._moe_offload_slots_released is True
 
 
+class TestDynamicMoeResidency:
+    """moe_expert_offload_dynamic_residency wired into the admission gate."""
+
+    def _scheduler(self, mock_model, mock_tokenizer):
+        scheduler = Scheduler(model=mock_model, tokenizer=mock_tokenizer)
+        scheduler.moe_offload_dynamic = True
+        scheduler.moe_offload_release = MagicMock(return_value=2 * 1024**3)
+        scheduler.moe_offload_restore = MagicMock()
+        scheduler.moe_offload_releasable = MagicMock(return_value=8 * 1024**3)
+        scheduler.moe_offload_grow = MagicMock(return_value=1024**3)
+        scheduler.moe_offload_restorable = MagicMock(return_value=2 * 1024**3)
+        scheduler._reclaim_prefill_headroom = MagicMock()
+        return scheduler
+
+    def test_release_runs_alongside_other_requests(self, mock_model, mock_tokenizer):
+        """A subagent's prefill can borrow slots while the parent decodes."""
+        scheduler = self._scheduler(mock_model, mock_tokenizer)
+        scheduler.running["parent"] = MagicMock()
+        assert scheduler.release_moe_offload_slots("subagent", 1024**3) == (
+            2 * 1024**3
+        )
+        assert scheduler._moe_offload_slots_released is True
+        request = MagicMock(prefill_offload_pauses=0)
+        assert Scheduler._offload_slot_pause(scheduler, "subagent", request)
+
+    def test_static_mode_still_skips_with_other_requests(
+        self, mock_model, mock_tokenizer
+    ):
+        scheduler = self._scheduler(mock_model, mock_tokenizer)
+        scheduler.moe_offload_dynamic = False
+        scheduler.running["parent"] = MagicMock()
+        assert scheduler.release_moe_offload_slots("subagent", 1024**3) == 0
+        assert Scheduler._release_moe_offload_for_admission(scheduler, 1024**3) == 0
+        scheduler.moe_offload_release.assert_not_called()
+
+    def test_admission_release_covers_the_shortfall(self, mock_model, mock_tokenizer):
+        scheduler = self._scheduler(mock_model, mock_tokenizer)
+        assert Scheduler._release_moe_offload_for_admission(scheduler, 0) == 0
+        assert Scheduler._release_moe_offload_for_admission(scheduler, 1234) == (
+            2 * 1024**3
+        )
+        need, _ = scheduler.moe_offload_release.call_args.args
+        assert need == 1234
+        assert scheduler._moe_offload_slots_released is True
+        scheduler.moe_offload_releasable.return_value = 0
+        scheduler.moe_offload_release.reset_mock()
+        assert Scheduler._release_moe_offload_for_admission(scheduler, 1234) == 0
+        scheduler.moe_offload_release.assert_not_called()
+
+    def test_growth_waits_for_the_queue_and_headroom(
+        self, mock_model, mock_tokenizer
+    ):
+        """Slots regrow only with nothing waiting, only into headroom below the
+        soft limit less the reserve, and the stock restore never runs."""
+        scheduler = self._scheduler(mock_model, mock_tokenizer)
+        scheduler._moe_offload_slots_released = True
+        scheduler._memory_limit_bytes = 20 * 1024**3
+        scheduler._current_usage_bytes = MagicMock(return_value=10 * 1024**3)
+        scheduler.waiting.append(MagicMock())
+        Scheduler._grow_moe_offload_residency(scheduler)
+        scheduler.moe_offload_grow.assert_not_called()
+        scheduler.waiting.clear()
+        scheduler._moe_offload_grow_checked_at = float("inf")
+        Scheduler._grow_moe_offload_residency(scheduler)  # inside the interval
+        scheduler.moe_offload_grow.assert_not_called()
+        scheduler._moe_offload_grow_checked_at = 0.0
+        Scheduler._grow_moe_offload_residency(scheduler)
+        budget, _ = scheduler.moe_offload_grow.call_args.args
+        assert budget == 2 * 1024**3  # owed < 20 - 2 (reserve) - 10 GB
+        scheduler.moe_offload_restore.assert_not_called()
+
+        scheduler.moe_offload_grow.reset_mock()
+        scheduler._moe_offload_grow_checked_at = 0.0
+        scheduler._current_usage_bytes.return_value = 19 * 1024**3
+        Scheduler._grow_moe_offload_residency(scheduler)
+        scheduler.moe_offload_grow.assert_not_called()
+
+        scheduler._moe_offload_grow_checked_at = 0.0
+        scheduler.moe_offload_restorable.return_value = 0
+        Scheduler._grow_moe_offload_residency(scheduler)
+        assert scheduler._moe_offload_slots_released is False
+
+    def test_generation_guard_releases_before_deferring(
+        self, mock_model, mock_tokenizer
+    ):
+        """A queued request over the soft limit gets expert slots back before
+        the guard holds it; it is still held when the release is not enough."""
+        scheduler = self._scheduler(mock_model, mock_tokenizer)
+        scheduler._prefill_memory_guard = True
+        scheduler._memory_limit_bytes = 20 * 1024**3
+        scheduler.running["parent"] = MagicMock()
+        scheduler._num_admitted_requests = MagicMock(return_value=1)
+        scheduler._prefill_gate_open = MagicMock(return_value=True)
+        scheduler._store_cache_gate = None
+        scheduler._admission_paused = False
+        scheduler._current_usage_bytes = MagicMock(
+            side_effect=[22 * 1024**3, 21 * 1024**3]
+        )
+        scheduler._memory_admission_stall_output = MagicMock(return_value=None)
+        scheduler.waiting.append(MagicMock(request_id="subagent"))
+        scheduled, _ = scheduler._schedule_waiting()
+        assert scheduled == []
+        need, _ = scheduler.moe_offload_release.call_args.args
+        assert need == 2 * 1024**3
+        scheduler._memory_admission_stall_output.assert_called_once_with(
+            "generation_memory_guard"
+        )
+
+
 class TestSchedulerReset:
     """Tests for Scheduler reset methods."""
 

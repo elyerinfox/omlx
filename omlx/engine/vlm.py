@@ -1809,10 +1809,12 @@ def wire_moe_offload_slot_hooks(scheduler, model) -> bool:
     if not slots:
         return False
     from ..patches.moe_expert_offload import (
+        grow_moe_offload_slots,
         moe_offload_caches,
         moe_offload_stats,
         releasable_moe_offload_bytes,
         release_moe_offload_slots,
+        restorable_moe_offload_bytes,
         restore_moe_offload_slots,
     )
 
@@ -1824,6 +1826,10 @@ def wire_moe_offload_slot_hooks(scheduler, model) -> bool:
     scheduler.moe_offload_restore = functools.partial(restore_moe_offload_slots, banks)
     scheduler.moe_offload_releasable = functools.partial(
         releasable_moe_offload_bytes, banks
+    )
+    scheduler.moe_offload_grow = functools.partial(grow_moe_offload_slots, banks)
+    scheduler.moe_offload_restorable = functools.partial(
+        restorable_moe_offload_bytes, banks
     )
     return True
 
@@ -2381,15 +2387,17 @@ class VLMBatchedEngine(BaseEngine):
         # BEFORE materialize so non-resident experts never load.
         moe_offload_wrapped = 0
         offload_stats = offload_release = offload_restore = None
-        offload_releasable = None
+        offload_releasable = offload_grow = offload_restorable = None
         if getattr(self._model_settings, "moe_expert_offload_enabled", False):
             from ..patches.moe_expert_offload import (
                 apply_moe_expert_offload,
                 materialize_offload_state,
                 moe_offload_caches,
                 moe_offload_stats,
+                grow_moe_offload_slots,
                 releasable_moe_offload_bytes,
                 release_moe_offload_slots,
+                restorable_moe_offload_bytes,
                 restore_moe_offload_slots,
             )
 
@@ -2432,6 +2440,10 @@ class VLMBatchedEngine(BaseEngine):
                 offload_stats = functools.partial(moe_offload_stats, caches=caches)
                 offload_release = functools.partial(release_moe_offload_slots, caches)
                 offload_restore = functools.partial(restore_moe_offload_slots, caches)
+                offload_grow = functools.partial(grow_moe_offload_slots, caches)
+                offload_restorable = functools.partial(
+                    restorable_moe_offload_bytes, caches
+                )
                 offload_releasable = functools.partial(
                     releasable_moe_offload_bytes, caches
                 )
@@ -2795,10 +2807,18 @@ class VLMBatchedEngine(BaseEngine):
         scheduler.moe_offload_release = offload_release
         scheduler.moe_offload_restore = offload_restore
         scheduler.moe_offload_releasable = offload_releasable
+        scheduler.moe_offload_grow = offload_grow
+        scheduler.moe_offload_restorable = offload_restorable
         # DeepSeek V4.1 keeps its expert banks outside ExpertCache; give them
         # the same sized release/restore hooks so a long prefill can borrow
         # their slots and the next decode step grows them back.
         wire_moe_offload_slot_hooks(scheduler, self._vlm_model)
+        scheduler.moe_offload_dynamic = bool(
+            scheduler.moe_offload_release is not None
+            and getattr(
+                self._model_settings, "moe_expert_offload_dynamic_residency", False
+            )
+        )
         if self._model_settings is not None:
             tq_enabled = getattr(self._model_settings, "turboquant_kv_enabled", False)
             if tq_enabled and self.model_type == "glm5_next":

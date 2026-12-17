@@ -280,6 +280,8 @@ final class ModelSettingsScreenVM {
     var guidedGrammar: String = ""
 
     var moeExpertOffloadEnabled: Bool = false
+    /// Size residency from free memory; overrides the resident percent field.
+    var moeExpertOffloadDynamicResidency: Bool = false
     /// Resident expert share in percent, as typed. The wire value is a fraction.
     var moeExpertOffloadResidentPercent: String = "25"
     /// Server fraction at the last load. An unchanged field sends it back even
@@ -765,6 +767,7 @@ final class ModelSettingsScreenVM {
                 self.guidedGrammar = s?.guidedGrammar ?? ""
                 self.moeExpertOffloadEnabled = m.moeExpertOffloadSupported == true
                     && (s?.moeExpertOffloadEnabled ?? false)
+                self.moeExpertOffloadDynamicResidency = s?.moeExpertOffloadDynamicResidency ?? false
                 self.loopcdEnabled = s?.loopcdEnabled ?? false
                 self.loopcdSkipThinking = s?.loopcdSkipThinking ?? false
                 self.loadedMoeResidentFraction = s?.moeExpertOffloadResidentFraction ?? 0.25
@@ -1895,6 +1898,7 @@ final class ModelSettingsScreenVM {
         if !isDiffusion {
             if moeExpertOffloadSupported {
                 putBool(ProfileSettingsKey.moeExpertOffloadEnabled, moeExpertOffloadEnabled)
+                putBool(ProfileSettingsKey.moeExpertOffloadDynamicResidency, moeExpertOffloadDynamicResidency)
                 if let fraction = moeExpertOffloadResidentFraction {
                     out[ProfileSettingsKey.moeExpertOffloadResidentFraction] = AnyCodable(fraction)
                 }
