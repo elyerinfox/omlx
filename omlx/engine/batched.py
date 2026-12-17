@@ -814,11 +814,9 @@ class BatchedEngine(BaseEngine):
         scheduler.moe_offload_releasable = offload_releasable
         scheduler.moe_offload_grow = offload_grow
         scheduler.moe_offload_restorable = offload_restorable
-        scheduler.moe_offload_dynamic = bool(
+        scheduler.moe_offload_dynamic = (
             offload_release is not None
-            and getattr(
-                self._model_settings, "moe_expert_offload_dynamic_residency", False
-            )
+            and self._model_settings.moe_expert_offload_dynamic_residency
         )
         if ane_prefill_sequence_length:
             from ..patches.qwen35_ane_prefill import (

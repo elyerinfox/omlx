@@ -2813,11 +2813,9 @@ class VLMBatchedEngine(BaseEngine):
         # the same sized release/restore hooks so a long prefill can borrow
         # their slots and the next decode step grows them back.
         wire_moe_offload_slot_hooks(scheduler, self._vlm_model)
-        scheduler.moe_offload_dynamic = bool(
+        scheduler.moe_offload_dynamic = (
             scheduler.moe_offload_release is not None
-            and getattr(
-                self._model_settings, "moe_expert_offload_dynamic_residency", False
-            )
+            and self._model_settings.moe_expert_offload_dynamic_residency
         )
         if self._model_settings is not None:
             tq_enabled = getattr(self._model_settings, "turboquant_kv_enabled", False)

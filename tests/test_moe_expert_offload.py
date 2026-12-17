@@ -844,9 +844,8 @@ class TestSlotRelease:
         assert restorable_moe_offload_bytes(caches) == 2 * 16 * b
         assert grow_moe_offload_slots(caches, 0) == 0
         reclaims = []
-        assert grow_moe_offload_slots(caches, 2 * 4 * b, lambda: reclaims.append(1)) == (
-            2 * 4 * b
-        )
+        grown = grow_moe_offload_slots(caches, 2 * 4 * b, lambda: reclaims.append(1))
+        assert grown == 2 * 4 * b
         assert [c.capacity for c in caches] == [12, 12]
         assert len(reclaims) == 2
         assert grow_moe_offload_slots(caches, 10**12) == 2 * 12 * b

@@ -643,9 +643,6 @@ class ModelSettings:
     # MoE expert offload (stream non-resident experts from the checkpoint)
     moe_expert_offload_enabled: bool = False
     moe_expert_offload_resident_fraction: float = 0.25  # 0 < fraction <= 1
-    # Overrides the fraction: load at the largest residency that leaves prompt
-    # room; the memory admission gate shrinks it while concurrent requests
-    # need memory and it regrows into the headroom they leave behind.
     moe_expert_offload_dynamic_residency: bool = False
 
     # SpecPrefill (experimental: attention-based sparse prefill for MoE models)

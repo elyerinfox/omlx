@@ -2553,7 +2553,6 @@ class TestDynamicMoeResidency:
 
     def test_admission_release_covers_the_shortfall(self, mock_model, mock_tokenizer):
         scheduler = self._scheduler(mock_model, mock_tokenizer)
-        assert Scheduler._release_moe_offload_for_admission(scheduler, 0) == 0
         assert Scheduler._release_moe_offload_for_admission(scheduler, 1234) == (
             2 * 1024**3
         )

@@ -2684,6 +2684,7 @@ def _long_offloaded_prefill(sized, chunks=10, growth=3 * _GB):
     ns.moe_offload_releasable = lambda: sum(
         (c.capacity - c.floor) * c.expert_bytes for c in caches
     )
+    ns.moe_offload_dynamic = False
     ns._raise_prefill_eviction_if_available = (
         Scheduler._raise_prefill_eviction_if_available.__get__(ns, Scheduler)
     )
@@ -2739,6 +2740,7 @@ def _pause_ctx(releasable, running=()):
     ns.running = {rid: object() for rid in running}
     ns.config = SimpleNamespace(model_name="model-b")
     ns.moe_offload_releasable = lambda: releasable[0]
+    ns.moe_offload_dynamic = False
     ns._raise_prefill_eviction_if_available = (
         Scheduler._raise_prefill_eviction_if_available.__get__(ns, Scheduler)
     )

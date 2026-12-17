@@ -45,6 +45,14 @@ Measured on an M3 Ultra with the ceiling held at 12 GiB (balanced tier), each mo
 
 The prompt line here is 11.9 GB. Prompt memory depends on the model and the prompt length, so 4 GB is a starting point rather than a guarantee. Longer prompts or several concurrent requests need a lower percent.
 
+### Dynamic residency
+
+**Dynamic residency** (`moe_expert_offload_dynamic_residency`) replaces the resident-fraction field. The model loads at the Fit to memory percent, or with every expert resident when the whole model fits. If no percent fits, the saved fraction is used. When a new request does not fit under the prefill memory guard, the guard shrinks the expert slots before it makes the request wait or rejects it, even while other requests run. Without the setting, slots are released only for a request that runs alone. Once no request is waiting, the slots grow back at most once a second into memory below the soft limit, keeping a reserve of 10% of the limit (at least 1 GB). Use it when the number of concurrent requests changes, for example when an agent starts subagents.
+
+```json
+{"moe_expert_offload_enabled": true, "moe_expert_offload_dynamic_residency": true}
+```
+
 Missing experts are read by 12 threads, with at most 48 experts' reads in flight, which bounds the host memory the pipeline holds ahead of the slot writes. In decode, when a step's reads are slow, the GPU stays busy while they finish: it computes the resident routes, stays clocked for the rest of the read, and dispatches each layer's output as soon as it is built. Steps whose reads arrive within 0.5 ms keep the serial order: read, then compute. None of this changes what is computed.
 
 ## Performance

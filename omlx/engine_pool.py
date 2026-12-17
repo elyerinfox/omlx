@@ -1036,51 +1036,30 @@ class EnginePool:
     def _effective_moe_offload_model_settings(
         self, entry: EngineEntry, settings: object | None
     ) -> object | None:
-        """Dynamic residency: replace the saved fraction with the largest fit.
-
-        ``moe_expert_offload_dynamic_residency`` overrides the resident-fraction
-        field. The load starts at the largest residency that leaves prompt room
-        (:meth:`moe_offload_fit`), or every expert when the model fits whole,
-        so the scheduler has slots to release as concurrent requests arrive.
-        Without a usable fit the saved fraction stays. Persisted settings are
-        never mutated."""
         if (
             settings is None
             or not getattr(settings, "moe_expert_offload_enabled", False)
             or not getattr(settings, "moe_expert_offload_dynamic_residency", False)
         ):
             return settings
-        try:
-            fit = self.moe_offload_fit(entry, settings, self._current_ceiling())
-        except Exception as e:
-            logger.warning(
-                "Dynamic MoE residency for %s: fit failed (%s); using the saved "
-                "fraction %.2f",
-                entry.model_id,
-                e,
-                settings.moe_expert_offload_resident_fraction,
-            )
-            return settings
-        status = fit.get("status")
-        if status == "resident":
+        fit = self.moe_offload_fit(entry, settings, self._current_ceiling())
+        if fit["status"] == "resident":
             fraction = 1.0
-        elif status == "fit" and fit.get("max_percent"):
+        elif fit["status"] == "fit":
             fraction = fit["max_percent"] / 100
         else:
             logger.warning(
                 "Dynamic MoE residency for %s: no residency fits (%s); using the "
                 "saved fraction %.2f",
                 entry.model_id,
-                status,
+                fit["status"],
                 settings.moe_expert_offload_resident_fraction,
             )
             return settings
         logger.info(
-            "Dynamic MoE residency for %s: loading at %.0f%% expert residency "
-            "(saved field %.0f%% overridden)",
+            "Dynamic MoE residency for %s: loading at %.0f%% expert residency",
             entry.model_id,
             fraction * 100,
-            settings.moe_expert_offload_resident_fraction * 100,
         )
         effective = copy.copy(settings)
         effective.moe_expert_offload_resident_fraction = fraction
