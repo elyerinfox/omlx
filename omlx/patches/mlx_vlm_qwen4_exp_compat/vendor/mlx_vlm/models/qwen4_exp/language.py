@@ -559,25 +559,20 @@ class QSAKVCache(_QSAIndexerCache, KVCache):
 
     def extract(self, idx):
         cache = QSAKVCache()
+        rows = self.keys if self.keys is not None else self.index_keys
+        # A one-row cache hands out views: MLX gives a later write its own buffer.
+        own = mx.contiguous if rows is not None and rows.shape[0] > 1 else (lambda a: a)
         if self.keys is not None:
-            cache.keys = mx.contiguous(
-                self.keys[idx : idx + 1, :, : self.offset, :]
-            )
-            cache.values = mx.contiguous(
-                self.values[idx : idx + 1, :, : self.offset, :]
-            )
+            cache.keys = own(self.keys[idx : idx + 1, :, : self.offset, :])
+            cache.values = own(self.values[idx : idx + 1, :, : self.offset, :])
             cache.offset = self.offset
             cache._geometric_capacity_managed = False
         if self.index_keys is not None:
-            index_keys = mx.contiguous(self.index_keys[idx : idx + 1])
+            index_keys = own(self.index_keys[idx : idx + 1])
             if self.index_position_ids.ndim == 3:
-                index_position_ids = mx.contiguous(
-                    self.index_position_ids[:, idx : idx + 1]
-                )
+                index_position_ids = own(self.index_position_ids[:, idx : idx + 1])
             else:
-                index_position_ids = mx.contiguous(
-                    self.index_position_ids[idx : idx + 1]
-                )
+                index_position_ids = own(self.index_position_ids[idx : idx + 1])
             cache._restore_indexer_state(index_keys, index_position_ids)
         return cache
 

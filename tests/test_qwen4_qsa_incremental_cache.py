@@ -305,3 +305,29 @@ def test_mtp_prefix_snapshot_detaches_quantized_qsa_rows(bits):
     )
     assert snapshot.offset == length
     assert mx.array_equal(snapshot.state[0][0], snap_k0).item()
+
+
+def test_finished_single_row_extract_is_not_copied_and_survives_rewrites():
+    cache = language.QSAKVCache()
+    raw = mx.random.normal((1, 20_000, 256), key=mx.random.key(1)).astype(mx.bfloat16)
+    keys = mx.stack([raw, -raw], axis=1)
+    cache.update_and_fetch(keys, keys + 1)
+    assert cache.keys.shape[2] > cache.offset
+    cache.update_indexer(raw[..., :128], mx.arange(20_000, dtype=mx.int32)[None])
+    expected = [mx.array(a) for a in cache.state]
+    mx.eval(cache.keys, cache.values, cache.state, expected)
+    mx.reset_peak_memory()
+    before = mx.get_active_memory()
+
+    row = cache.extract(0)
+    mx.eval(row.state)
+    assert mx.get_peak_memory() - before < keys.nbytes // 2
+
+    assert cache.trim(5_000) == 5_000
+    zeros = mx.zeros((1, 2, 5_000, 256), mx.bfloat16)
+    cache.update_and_fetch(zeros, zeros)
+    cache.update_indexer(zeros[:, 0, :, :128], mx.arange(5_000, dtype=mx.int32)[None])
+    mx.eval(cache.keys, cache.values, cache.state)
+    for want, got in zip(expected, row.state):
+        assert want.shape == got.shape
+        assert mx.array_equal(want, got).item()
