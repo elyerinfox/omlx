@@ -3148,6 +3148,7 @@ class TestEnginePoolPrefillEviction:
         scheduler = MagicMock()
         scheduler._reclaim_prefill_headroom = MagicMock(side_effect=reclaim_fn)
         scheduler.release_moe_offload_slots = MagicMock(return_value=0)
+        scheduler.moe_offload_restorable = MagicMock(return_value=0)
         return scheduler
 
     @pytest.mark.asyncio
@@ -3480,9 +3481,10 @@ class TestEnginePoolPrefillEviction:
             phys[0] -= pool[0]
             pool[0] = 0
 
-        def release_slots(request_id, need_bytes):
+        def release_slots(request_id, need_bytes, exact):
             threads.append(threading.current_thread())
             phys[0] = 33 * gb
+            scheduler.moe_offload_restorable.return_value = 16 * gb
             return 16 * gb
 
         scheduler = self._reclaim_scheduler(reclaim)
@@ -3535,11 +3537,60 @@ class TestEnginePoolPrefillEviction:
         assert admitted is True
         scheduler._reclaim_prefill_headroom.assert_called_once()
         # The shortfall after the reclaim: 46GB footprint + 10GB - 40GB.
-        scheduler.release_moe_offload_slots.assert_called_once_with("req-1", 16 * gb)
+        scheduler.release_moe_offload_slots.assert_called_once_with(
+            "req-1", 16 * gb, True
+        )
         assert threads and threads[0] is not threading.current_thread()
         release_hot_cache.assert_not_awaited()
         pool_obj._unload_engine.assert_not_awaited()
         pool_obj._release_ane_prefill_for_headroom.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_slots_released_earlier_leave_the_admitted_size(self):
+        """Slots still released by an earlier prefill are not counted as
+        resident, so the next release covers only the real shortfall."""
+        gb = 1024**3
+        scheduler = self._reclaim_scheduler(lambda: None)
+        released = [4 * gb]
+
+        def release_slots(request_id, need_bytes, exact):
+            released[0] += need_bytes
+            return need_bytes
+
+        scheduler.release_moe_offload_slots = MagicMock(side_effect=release_slots)
+        scheduler.moe_offload_restorable = lambda: released[0]
+        scheduler.requests = {"req-1": object()}
+        req = PrefillEvictionRequest(
+            request_id="req-1",
+            model_id="target",
+            current_bytes=30 * gb,
+            target_cap_bytes=40 * gb,
+            predicted_transient_bytes=10 * gb,
+            requested_tokens=8192,
+            reason="prefill_preflight",
+        )
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
+            pool_obj = _make_pool(ceiling=0)
+            pool_obj._entries = {
+                "target": self._entry(
+                    "target", 36 * gb, scheduler=scheduler, executor=executor
+                ),
+            }
+            pool_obj._current_model_memory = 36 * gb
+            with (
+                patch("omlx.engine_pool.mx.get_active_memory", return_value=0),
+                patch("omlx.engine_pool.mx.get_cache_memory", return_value=0),
+                patch(
+                    "omlx.engine_pool.get_phys_footprint", return_value=30 * gb
+                ),
+            ):
+                admitted = await pool_obj._evict_idle_lru_for_prefill("target", req)
+
+        assert admitted is True
+        # 36GB admitted - 4GB already released + 10GB - 40GB target.
+        scheduler.release_moe_offload_slots.assert_called_once_with(
+            "req-1", 2 * gb, True
+        )
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("steps_left", [3, 1])
@@ -3551,11 +3602,12 @@ class TestEnginePoolPrefillEviction:
         phys = [52 * gb]
         needs = []
 
-        def release_slots(request_id, need_bytes):
+        def release_slots(request_id, need_bytes, exact):
             needs.append(need_bytes)
             if len(needs) > steps_left:
                 return 0  # at the floor
             phys[0] -= 4 * gb
+            scheduler.moe_offload_restorable.return_value += 4 * gb
             return 4 * gb
 
         scheduler = self._reclaim_scheduler(lambda: None)

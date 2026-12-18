@@ -1464,18 +1464,30 @@ def moe_offload_caches(model) -> list:
 _RELEASE_STEPS = (0.25, 0.5, 0.75, 1.0)
 
 
-def release_moe_offload_slots(caches, need_bytes=None, reclaim=None) -> int:
+def release_moe_offload_slots(
+    caches, need_bytes=None, reclaim=None, exact=False
+) -> int:
     """Shrink the caches for a prefill; return the bytes given up.
 
     Without ``need_bytes`` every cache shrinks to its floor. With it, every
     cache shrinks to the smallest :data:`_RELEASE_STEPS` share that frees
-    ``need_bytes`` more in all, or to its floor. ``reclaim`` runs after each
-    cache that shrank, so its old slots go back before the next one allocates."""
+    ``need_bytes`` more in all, or to its floor. With ``exact`` every cache
+    instead gives up the same share of its slots above the floor, just enough
+    to free ``need_bytes``. ``reclaim`` runs after each cache that shrank, so
+    its old slots go back before the next one allocates."""
     caches = [c for c in caches if hasattr(c, "release_slots")]
     if need_bytes is None:
         targets = [c.floor for c in caches]
     elif need_bytes <= 0:
         return 0
+    elif exact:
+        span = sum((c.capacity - c.floor) * c.expert_bytes for c in caches)
+        if span <= 0:
+            return 0
+        share = min(1.0, need_bytes / span)
+        targets = [
+            c.capacity - math.ceil(share * (c.capacity - c.floor)) for c in caches
+        ]
     else:
         for step in _RELEASE_STEPS:
             targets = [

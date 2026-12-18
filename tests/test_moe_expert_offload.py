@@ -830,6 +830,24 @@ class TestSlotRelease:
         restore_moe_offload_slots(caches)
         assert release_moe_offload_slots(caches) == 2 * 16 * b  # unsized: floor
 
+    def test_exact_release_frees_only_the_shortfall(self, tmp_path):
+        """An exact release gives up the same share of every cache's slots
+        above the floor, just enough to cover the shortfall."""
+        model, _ = self._switch(tmp_path, seed=43, n_layers=2)
+        caches = moe_offload_caches(model)
+        for c in caches:
+            c.ensure(mx.arange(24))
+        b = caches[0].expert_bytes
+        assert release_moe_offload_slots(caches, 2 * b, exact=True) == 2 * b
+        assert [c.capacity for c in caches] == [23, 23]
+        assert release_moe_offload_slots(caches, 2 * 5 * b + 1, exact=True) == (
+            2 * 6 * b
+        )
+        assert [c.capacity for c in caches] == [17, 17]
+        assert release_moe_offload_slots(caches, 10**12, exact=True) == 2 * 9 * b
+        assert [c.capacity for c in caches] == [8, 8]
+        assert release_moe_offload_slots(caches, 1, exact=True) == 0
+
     def test_dynamic_growth_regrows_within_budget(self, tmp_path):
         """Partial growth hands every shrunk cache the same share of what it
         gave up, never past full capacity, and reports the bytes added."""

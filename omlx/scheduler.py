@@ -6831,12 +6831,13 @@ class Scheduler:
             )
 
     def release_moe_offload_slots(
-        self, request_id: str, need_bytes: int | None = None
+        self, request_id: str, need_bytes: int | None = None, exact: bool = False
     ) -> int:
         """Release the offload slots for ``request_id``'s prefill; return the bytes.
 
         ``need_bytes`` is the prefill's shortfall: the release covers it in
-        coarse steps instead of shrinking every cache to its floor. Skipped
+        coarse steps, or exactly with ``exact``, instead of shrinking every
+        cache to its floor. Skipped
         while another request runs; the next decode step restores them.
         With dynamic residency the release also runs alongside other
         requests and the slots regrow only into measured headroom."""
@@ -6850,7 +6851,7 @@ class Scheduler:
         self._moe_offload_grow_checked_at = time.monotonic()
         self._moe_offload_grow_allowed = False
         released = self.moe_offload_release(
-            need_bytes, lambda: Scheduler._clear_cache(self)
+            need_bytes, lambda: Scheduler._clear_cache(self), exact=exact
         )
         if released:
             self._reclaim_prefill_headroom()
@@ -6860,7 +6861,7 @@ class Scheduler:
         if not self.moe_offload_dynamic or self.moe_offload_releasable() <= 0:
             return 0
         released = self.moe_offload_release(
-            need_bytes, lambda: Scheduler._clear_cache(self)
+            need_bytes, lambda: Scheduler._clear_cache(self), exact=True
         )
         if not released:
             return 0

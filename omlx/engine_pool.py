@@ -3591,7 +3591,9 @@ class EnginePool:
                 hot_cache = self._hot_cache_bytes()
                 footprint = max(0, _settled_phys_footprint() - hot_cache)
                 # Released offload slots are part of the model's admitted size.
-                model_memory = self._current_model_memory - slots_freed
+                model_memory = self._current_model_memory - (
+                    self._released_offload_slot_bytes(exclude_model_id)
+                )
                 current = max(active, footprint, model_memory)
                 if current + predicted <= target:
                     # Use the same sample for admission and its decision log.
@@ -3617,7 +3619,10 @@ class EnginePool:
                     # decode step, so they go before cached prefixes and models.
                     # Sized passes repeat until the step fits or the floor.
                     released = await self._release_offload_slots_for_headroom(
-                        exclude_model_id, request_id, current + predicted - target
+                        exclude_model_id,
+                        request_id,
+                        current + predicted - target,
+                        reason == "prefill_preflight",
                     )
                     if released:
                         slots_freed += released
@@ -3843,18 +3848,25 @@ class EnginePool:
             )
         return freed
 
-    async def _release_offload_slots_for_headroom(
-        self, model_id: str, request_id: str, shortfall: int
-    ) -> int:
-        """Release ``shortfall`` bytes of the model's MoE offload slots, rounded up
-        to the next release step, on its MLX thread; return the bytes."""
+    def _offload_engine_core(self, model_id: str) -> object | None:
         entry = self._entries.get(model_id)
         engine = entry.engine if entry is not None else None
-        core = (
-            self._resolve_engine_core_from_engine(engine)
-            if engine is not None
-            else None
-        )
+        if engine is None:
+            return None
+        return self._resolve_engine_core_from_engine(engine)
+
+    def _released_offload_slot_bytes(self, model_id: str) -> int:
+        scheduler = getattr(self._offload_engine_core(model_id), "scheduler", None)
+        restorable = getattr(scheduler, "moe_offload_restorable", None)
+        return restorable() if callable(restorable) else 0
+
+    async def _release_offload_slots_for_headroom(
+        self, model_id: str, request_id: str, shortfall: int, exact: bool
+    ) -> int:
+        """Release ``shortfall`` bytes of the model's MoE offload slots on its MLX
+        thread, exactly or rounded up to the next release step; return the bytes.
+        """
+        core = self._offload_engine_core(model_id)
         scheduler = getattr(core, "scheduler", None)
         release = getattr(scheduler, "release_moe_offload_slots", None)
         executor = getattr(core, "_mlx_executor", None)
@@ -3863,7 +3875,7 @@ class EnginePool:
         loop = asyncio.get_running_loop()
         try:
             released = await loop.run_in_executor(
-                executor, release, request_id, shortfall
+                executor, release, request_id, shortfall, exact
             )
         except Exception as e:
             logger.warning(

@@ -2559,6 +2559,7 @@ class TestDynamicMoeResidency:
         )
         need, _ = scheduler.moe_offload_release.call_args.args
         assert need == 1234
+        assert scheduler.moe_offload_release.call_args.kwargs == {"exact": True}
         assert scheduler._moe_offload_slots_released is True
         assert scheduler._moe_offload_grow_allowed is False
         scheduler.moe_offload_releasable.return_value = 0
