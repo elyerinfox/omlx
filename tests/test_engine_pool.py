@@ -3,6 +3,7 @@
 
 import asyncio
 import concurrent.futures
+import copy
 import json
 import logging
 import shutil
@@ -1038,6 +1039,31 @@ class TestQwenCpuShareMemoryEstimate:
         on = pool._engine_runtime_signature("m", settings)
         assert off != on
         assert dict(on)["activation_fp16_enabled"] == "True"
+
+    def test_dynamic_residency_signature_ignores_saved_fraction(self, tmp_path):
+        from omlx.model_settings import ModelSettings
+
+        pool = _make_pool(ceiling=500)
+        entry = EngineEntry(
+            model_id="m", model_path=str(tmp_path), model_type="llm",
+            engine_type="batched", estimated_size=100,
+        )
+        pool._entries[entry.model_id] = entry
+        saved = ModelSettings(
+            moe_expert_offload_enabled=True,
+            moe_expert_offload_dynamic_residency=True,
+            moe_expert_offload_resident_fraction=0.25,
+        )
+        loaded = copy.copy(saved)
+        loaded.moe_expert_offload_resident_fraction = 1.0
+        assert pool._engine_runtime_signature(
+            "m", saved
+        ) == pool._engine_runtime_signature("m", loaded)
+        saved.moe_expert_offload_dynamic_residency = False
+        loaded.moe_expert_offload_dynamic_residency = False
+        assert pool._engine_runtime_signature(
+            "m", saved
+        ) != pool._engine_runtime_signature("m", loaded)
 
     @pytest.mark.asyncio
     async def test_v41_live_admission_keeps_viable_mmap_fallback(self, tmp_path):

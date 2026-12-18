@@ -1539,14 +1539,13 @@ class EnginePool:
         moe_offload_active = bool(data.get("moe_expert_offload_enabled", False))
         add("moe_expert_offload_enabled", moe_offload_active)
         if moe_offload_active:
-            add(
-                "moe_expert_offload_resident_fraction",
-                data.get("moe_expert_offload_resident_fraction", 0.25),
-            )
-            add(
-                "moe_expert_offload_dynamic_residency",
-                bool(data.get("moe_expert_offload_dynamic_residency", False)),
-            )
+            dynamic = bool(data.get("moe_expert_offload_dynamic_residency", False))
+            add("moe_expert_offload_dynamic_residency", dynamic)
+            if not dynamic:
+                add(
+                    "moe_expert_offload_resident_fraction",
+                    data.get("moe_expert_offload_resident_fraction", 0.25),
+                )
 
         dflash_enabled = bool(data.get("dflash_enabled", False)) and not is_diffusion
         dflash_draft = data.get("dflash_draft_model")
