@@ -530,8 +530,9 @@ class _CapacityMethods:
         length = self._idx - padding
         row_keys = self.keys[idx : idx + 1, :, padding : self._idx, :]
         row_values = self.values[idx : idx + 1, :, padding : self._idx, :]
-        if isinstance(self, LMBatchKVCache):
-            cache = LMKVCache()
+        # A single-row bank goes with its finished row; a later write owns the views.
+        if isinstance(self, LMBatchKVCache) or self._keys.shape[0] == 1:
+            cache = LMKVCache() if isinstance(self, LMBatchKVCache) else KVCache()
             cache.keys = row_keys
             cache.values = row_values
             views = self.__dict__.setdefault("_views", [])

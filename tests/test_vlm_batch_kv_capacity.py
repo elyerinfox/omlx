@@ -318,6 +318,32 @@ def test_held_extract_does_not_make_the_padding_drop_copy_the_bank():
         assert mx.array_equal(x, y).item()
 
 
+def test_finished_single_row_is_handed_over_without_a_copy(backend):
+    stock, patched = backend
+
+    def single(module):
+        c = module.KVCache()
+        x = mx.random.normal((1, 8, 8000, 128), key=mx.random.key(3))
+        c.update_and_fetch(x.astype(mx.bfloat16), (x / 4).astype(mx.bfloat16))
+        return module.BatchKVCache.merge([c])
+
+    a, b = single(stock), single(patched)
+    expected = a.extract(0)
+    mx.eval(b.keys, b.values, expected.keys, expected.values)
+    gc.collect()
+    mx.reset_peak_memory()
+    before = mx.get_active_memory()
+    held = b.extract(0)
+    del b
+    mx.eval(held.keys, held.values)
+    assert mx.get_peak_memory() - before < expected.keys.nbytes // 2
+    assert held.offset == expected.offset
+    for x, y in ((expected.keys, held.keys), (expected.values, held.values)):
+        x, y = x[..., : expected.offset, :], y[..., : held.offset, :]
+        assert x.shape == y.shape and x.dtype == y.dtype
+        assert mx.array_equal(x, y).item()
+
+
 def test_ragged_rollback_keeps_the_spare_rows(backend):
     stock, patched = backend
     lengths = [300, 290, 299, 200]
