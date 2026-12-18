@@ -47,7 +47,7 @@ The prompt line here is 11.9 GB. Prompt memory depends on the model and the prom
 
 ### Dynamic residency
 
-**Dynamic residency** (`moe_expert_offload_dynamic_residency`) replaces the resident-fraction field. The model loads at the Fit to memory percent, or with every expert resident when the whole model fits. If no percent fits, the saved fraction is used. When a new request does not fit under the prefill memory guard, the guard shrinks the expert slots before it makes the request wait or rejects it, even while other requests run. Without the setting, slots are released only for a request that runs alone. Once no request is waiting, the slots grow back at most once a second into memory below the soft limit, keeping a reserve of 10% of the limit (at least 1 GB). Use it when the number of concurrent requests changes, for example when an agent starts subagents.
+**Dynamic residency** (`moe_expert_offload_dynamic_residency`) replaces the resident-fraction field. The model loads at the Fit to memory percent, or with every expert resident when the whole model fits. If no percent fits, the saved fraction is used. When a new request does not fit under the prefill memory guard, the guard shrinks the expert slots before it makes the request wait or rejects it, even while other requests run. Without the setting, slots are released only for a request that runs alone. After a request finishes and none is waiting, the slots grow back at most once a second into memory below the soft limit, keeping a reserve of 10% of the limit (at least 1 GB). Use it when the number of concurrent requests changes, for example when an agent starts subagents.
 
 ```json
 {"moe_expert_offload_enabled": true, "moe_expert_offload_dynamic_residency": true}
