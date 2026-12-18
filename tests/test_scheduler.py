@@ -2553,12 +2553,14 @@ class TestDynamicMoeResidency:
 
     def test_admission_release_covers_the_shortfall(self, mock_model, mock_tokenizer):
         scheduler = self._scheduler(mock_model, mock_tokenizer)
+        scheduler._moe_offload_grow_allowed = True
         assert Scheduler._release_moe_offload_for_admission(scheduler, 1234) == (
             2 * 1024**3
         )
         need, _ = scheduler.moe_offload_release.call_args.args
         assert need == 1234
         assert scheduler._moe_offload_slots_released is True
+        assert scheduler._moe_offload_grow_allowed is False
         scheduler.moe_offload_releasable.return_value = 0
         scheduler.moe_offload_release.reset_mock()
         assert Scheduler._release_moe_offload_for_admission(scheduler, 1234) == 0
@@ -2573,6 +2575,10 @@ class TestDynamicMoeResidency:
         scheduler._moe_offload_slots_released = True
         scheduler._memory_limit_bytes = 20 * 1024**3
         scheduler._current_usage_bytes = MagicMock(return_value=10 * 1024**3)
+        Scheduler._grow_moe_offload_residency(scheduler)  # nothing finished yet
+        scheduler.moe_offload_grow.assert_not_called()
+        scheduler._cleanup_finished({"subagent"})
+        assert scheduler._moe_offload_grow_allowed is True
         scheduler.waiting.append(MagicMock())
         Scheduler._grow_moe_offload_residency(scheduler)
         scheduler.moe_offload_grow.assert_not_called()

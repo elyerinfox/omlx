@@ -3156,6 +3156,9 @@ class Scheduler:
         self.moe_offload_dynamic = False
         self._moe_offload_slots_released = False
         self._moe_offload_grow_checked_at = 0.0
+        # Released slots regrow only after a request finishes: a prompt
+        # still in route preflight is not in ``waiting`` yet.
+        self._moe_offload_grow_allowed = False
 
         # Step counter for periodic cleanup
         self._step_counter = 0
@@ -6845,6 +6848,7 @@ class Scheduler:
             return 0
         self._moe_offload_slots_released = True
         self._moe_offload_grow_checked_at = time.monotonic()
+        self._moe_offload_grow_allowed = False
         released = self.moe_offload_release(
             need_bytes, lambda: Scheduler._clear_cache(self)
         )
@@ -6862,6 +6866,7 @@ class Scheduler:
             return 0
         self._moe_offload_slots_released = True
         self._moe_offload_grow_checked_at = time.monotonic()
+        self._moe_offload_grow_allowed = False
         Scheduler._clear_cache(self)
         logger.info(
             "Dynamic MoE residency: released %.2fGB of expert slots for "
@@ -6873,7 +6878,11 @@ class Scheduler:
         return released
 
     def _grow_moe_offload_residency(self) -> None:
-        if not self._moe_offload_slots_released or self.waiting:
+        if (
+            not self._moe_offload_slots_released
+            or not self._moe_offload_grow_allowed
+            or self.waiting
+        ):
             return
         now = time.monotonic()
         if now - self._moe_offload_grow_checked_at < _MOE_GROW_INTERVAL_S:
@@ -15527,6 +15536,9 @@ class Scheduler:
         if finished_ids:
             with self._phase_timer("cleanup_finished_sync"):
                 _safe_sync_stream(self._stream)
+
+        if finished_ids:
+            self._moe_offload_grow_allowed = True
 
         # SpecPrefill: restore original RoPE if active request finished
         for rid in finished_ids:
