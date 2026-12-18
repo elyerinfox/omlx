@@ -3159,6 +3159,7 @@ class Scheduler:
         # Released slots regrow only after a request finishes: a prompt
         # still in route preflight is not in ``waiting`` yet.
         self._moe_offload_grow_allowed = False
+        self._moe_offload_grow_hold = 0
 
         # Step counter for periodic cleanup
         self._step_counter = 0
@@ -6900,7 +6901,15 @@ class Scheduler:
             budget = owed
         else:
             reserve = max(_MOE_GROW_RESERVE_MIN_BYTES, int(limit * _MOE_GROW_RESERVE))
-            budget = limit - reserve - self._current_usage_bytes()
+            usage = self._current_usage_bytes()
+            budget = limit - reserve - usage
+            if self._moe_offload_grow_hold:
+                # The next agent turn resumes the last prompt, so leave room for
+                # its prefill peak or the route preflight releases the slots again.
+                budget = min(
+                    budget,
+                    self._admission_limit_bytes() - self._moe_offload_grow_hold - usage,
+                )
             if budget < min(owed, _MOE_GROW_MIN_STEP_BYTES):
                 return
         grown = self.moe_offload_grow(
@@ -14092,6 +14101,8 @@ class Scheduler:
         )
         if est is None:
             return None
+        if self.moe_offload_dynamic:
+            self._moe_offload_grow_hold = est.kv_exact + est.transient
 
         # Evict models only for what the hot cache cannot give back.
         hot_cache_credit = self._releasable_hot_cache_credit(

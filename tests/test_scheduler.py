@@ -49,6 +49,7 @@ from omlx.scheduler import (
     SchedulerConfig,
     SchedulerOutput,
     SchedulingPolicy,
+    _AdmissionEstimate,
     _BoundarySnapshotProvider,
     _CacheKeys,
     _PrefillState,
@@ -2603,6 +2604,37 @@ class TestDynamicMoeResidency:
         scheduler.moe_offload_restorable.return_value = 0
         Scheduler._grow_moe_offload_residency(scheduler)
         assert scheduler._moe_offload_slots_released is False
+
+    def test_growth_keeps_room_for_the_last_prefill(
+        self, mock_model, mock_tokenizer
+    ):
+        """Regrowth stops where the last route preflight's peak still fits under
+        the admission limit, so the next agent turn needs no release."""
+        gb = 1024**3
+        scheduler = self._scheduler(mock_model, mock_tokenizer)
+        scheduler._prefill_memory_guard = True
+        scheduler._memory_hard_limit_bytes = 40 * gb
+        scheduler._memory_limit_bytes = 40 * gb
+        scheduler.memory_monitor = MagicMock()
+        scheduler._admission_limit_bytes = MagicMock(return_value=38 * gb)
+        scheduler._current_usage_bytes = MagicMock(return_value=20 * gb)
+        scheduler._admission_estimate = MagicMock(
+            return_value=_AdmissionEstimate(
+                kv_exact=5 * gb,
+                transient=10 * gb,
+                floor_chunk=2048,
+                kv_len=150_000,
+                estimated=35 * gb,
+            )
+        )
+        scheduler._preflight_safety_rejection = MagicMock(return_value=None)
+        assert scheduler.preflight_eviction_request(num_prompt_tokens=150_000) is None
+        scheduler._moe_offload_slots_released = True
+        scheduler._moe_offload_grow_allowed = True
+        scheduler.moe_offload_restorable.return_value = 12 * gb
+        Scheduler._grow_moe_offload_residency(scheduler)
+        budget, _ = scheduler.moe_offload_grow.call_args.args
+        assert budget == 3 * gb  # 38 - 15 peak - 20 GB in use
 
     def test_generation_guard_releases_before_deferring(
         self, mock_model, mock_tokenizer
